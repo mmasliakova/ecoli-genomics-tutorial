@@ -1,0 +1,582 @@
+---
+title: "*E. coli* Genomics Training"
+author: "Marina Masliakova"
+format:
+  html:
+    embed-resources: true
+    code-fold: true
+    code-summary: "Show the code"
+    language:
+        code-summary: Click to show code
+    code-tools: false
+    code-copy: true
+    toc: true
+    toc-location: left
+    toc-depth: 2
+    smooth-scroll: true
+    number-sections: true
+    number-depth: 2
+    theme: flatly
+  revealjs:
+        embed-resources: true
+        scrollable: true
+        slide-number: true
+        smaller: false
+        theme: default
+engine: knitr
+date: today
+warning: false
+params:
+    point_size: 2
+    ncols: 2
+---
+
+*This training is inspired by many researchers and teachers I've met during my bioinformatics career and continious education, from Algorithmic Biotechnology Lab (St. Petersburg) to von Mentzer Lab (Gothenburg). Especially microbial genomics lectures given by Dr. Aurelien Carlier (Ghent University) and NGS training given by Dr. Andrey Prjibelski (University of Helsinki).*
+
+Here, we will go through basic steps required to analyze bacterial genomics data, focusing on *E. coli* genomes. These steps include data retrieval from different common databases, quality control of the data, bacterial genome assembly, and usage of various tools you can apply to get some biological information about the genomes.
+
+# Background: what's in a bacterial genome dataset?
+
+## The *E. coli* genome
+
+If you've worked with *E. coli* in the lab, you already know a lot about its genome indirectly. Plasmids, antibiotic resistance markers, and knockout strains all correspond to features you can see in sequence data. A few numbers help when you look at your own results:
+
+* **Chromosome:** a single circular chromosome of roughly 4.5–5.5 Mb. The lab strain K-12 MG1655 has about 4.6 Mb and around 4,300 protein-coding genes
+* **GC content:** about 50.8%. A contig with very different GC content may come from a plasmid, a phage, or contamination
+* **Plasmids:** many strains carry one or more plasmids, from a few kb to over 150 kb. Antibiotic resistance and virulence genes are often located on them
+* **Mobile elements:** insertion sequences (IS elements), transposons, prophages, and genomic islands move genes within and between genomes
+
+### One species, many genomes
+
+Two *E. coli* strains can differ by hundreds to over a thousand genes. The species is therefore described by its **pangenome**:
+
+* **Core genome:** genes shared by (nearly) all strains, such as housekeeping and essential genes
+* **Accessory genome:** genes present in only some strains, such as plasmids, phages, virulence factors, and resistance genes
+
+Because of this diversity, strains are classified in several ways, which you'll meet in later sections:
+
+* **Phylogroups:** A, B1, B2, C, D, E, F, and G. Commensal and lab strains are mostly A or B1; many extraintestinal pathogens are B2
+* **MLST (multilocus sequence typing):** strains are assigned a *sequence type* (ST) based on 7 housekeeping genes. One example is ST131, a globally spread multidrug-resistant lineage
+* **Serotype:** the O (lipopolysaccharide) and H (flagellar) antigens, e.g. O157:H7. These can now be predicted from sequence
+* **Pathotypes:** e.g. EHEC, EPEC, ETEC, UPEC. These are defined by the virulence genes a strain carries
+
+## Sequencing technologies
+
+Sequencing doesn't read a genome from start to finish. DNA is broken into fragments, and each fragment produces a **read**. The two main types of data are:
+
+| | Short reads (Illumina) | Long reads (Oxford Nanopore, PacBio) |
+|---|---|---|
+| Read length | typically 2 × 150 bp (paired-end) | several kb to >100 kb |
+| Per-base accuracy | very high | high with current chemistry (ONT R10.4.1, PacBio HiFi) |
+| Strength | accurate SNPs, cheap, high throughput | spans repeats, gives complete genomes and plasmids |
+| Weakness | can't resolve repeats longer than the read/fragment | historically more errors, needs high-molecular-weight DNA |
+
+**Paired-end** reads are two reads sequenced from opposite ends of the same DNA fragment. They come as two files, usually named `_R1` and `_R2`, or `_1` and `_2`.
+
+**Coverage (depth)** is how many times, on average, each base of the genome is covered by reads. For a 5 Mb genome, 500 Mb of sequence gives 100× coverage. For bacterial assembly, aim for roughly 50–100× with short reads and 30–50× or more with long reads.
+
+
+![Whole genome assembly](/images/sequencing_reads.png){#fig-workflow width=80% fig-align="center"}
+
+
+## File formats you will encounter
+
+* **FASTQ** (`.fastq`, `.fq`, often gzipped as `.fastq.gz`): raw reads. Each read takes up 4 lines: an ID, the sequence, a `+` separator, and a quality line.
+* **FASTA** (`.fasta`, `.fa`, `.fna`): sequences without quality scores, e.g. assembled contigs or reference genomes.
+* **GFF / GenBank** (`.gff`, `.gbk`): sequences plus annotation, i.e. where genes are and what they encode.
+
+## From sequence to biology
+
+Once you have a genome assembly, you can ask biological questions and do the following:
+
+* Find genes and proteins
+* Predict protein structure
+* Compare with known genes and proteins
+* Compare with known genomes
+* Construct phylogenetic tree
+
+# Practical part
+
+## Installations and useful commands
+
+The programs and packages used in this tutorial are split into several environment files. Keeping tools in separate environments avoids dependency conflicts between them. To install them, I recommend conda via [Miniforge](https://conda-forge.org/download/). If you already have Miniconda or Anaconda, that works too, but configure the channels as shown below.
+
+```
+conda config --add channels bioconda
+conda config --add channels conda-forge
+conda config --set channel_priority strict
+```
+
+Here are a few useful conda commands:
+
+```
+# Create an environment from a YAML file (the name is taken from the file)
+conda env create -f environment_file.yml
+
+# Or create an empty environment and install packages manually
+conda create -n your_env
+conda install -n your_env -c conda-forge -c bioconda <package>
+
+conda activate your_env      # enter an environment
+conda list                   # list packages in the active environment
+conda deactivate             # leave the environment
+conda env list               # list all environments (same as: conda info --envs)
+conda env remove -n your_env # delete an environment
+```
+
+After conda is ready, you can create each environment and later activate them, one at a time:
+
+* data_retrieval_qc: download data and work with reads
+
+* assembly_long: assembly of long reads with Flye
+
+* assembly_short: assembly of short reads with SPAdes
+
+* assembly_qc: assembly QC with QUAST
+
+
+There are also some general command-line commands that can come in handy:
+
+* mkdir dir_name: create a new directory
+
+* cd /path/to/dir: enter a directory specified by path
+
+* gzip/gunzip/unzip: compress/decompress a file
+
+* zcat file.gz | head: preview a gzipped file
+
+## Data in this tutorial
+
+### Where the data come from
+
+Public sequencing data and genomes are stored in linked databases:
+
+* **SRA** (NCBI), **ENA** (EBI), and **DDBJ:** raw reads, with accession numbers such as SRR…/ERR…
+* **GenBank / RefSeq** (NCBI): assembled and annotated genomes, with accession numbers such as GCA_…/GCF_…
+* **BioSample / BioProject:** metadata describing the sample and the study it belongs to
+
+We will work with a few *E. coli* assemblies of different quality as well as raw sequencing reads, short and long types.
+
+Information for samples retrieval is stored in the table below:
+
+| BioSample ID | Assembly/reads accession | Reads type | 
+|--------------|--------------------------|------------|
+| SAMN01911278 | GCF_000008865.2 | | #Sakai 
+| SAMN02604091 | GCF_000005845.2 | | #K12 
+| SAMEA2675501 | ERR2528519 | long | #ETEC sample Astrid
+| SAMN15738560 | GCA_020269265.1 | | #ST117 sample 
+| SAMEA1031305 | ERR049156 | short | #ETEC sample Astrid
+
+## Retrieving the data
+
+### Sequencing platforms and read types
+
+Once you've retrieved the FASTA files, you can notice that number of files differs. 
+
+**Why two files for short reads?** 
+
+Illumina paired-end sequencing reads each DNA fragment from both ends. Read 1 goes into one file (\_1.fastq) and read 2 into another (\_2.fastq), in the same order, so the n-th record in each file comes from the same fragment. Assemblers use this pairing and the known approximate fragment size to bridge repeats and order contigs.
+
+**Why one file for long reads?**
+
+Nanopore and PacBio sequence each DNA molecule as one continuous read, so there is no mate and every read is independent.
+
+### Downloading reads from SRA (SRR accessions)
+
+Reads are stored in NCBI's Sequence Read Archive under run accessions (SRR... or ERR...). We will use prefetch and fasterq-dump from sra-tools:
+
+```bash
+conda activate data_retrieval_qc
+mkdir -p data/raw && cd data/raw
+
+# Short reads (Illumina, paired-end)
+prefetch SRRXXXXXXX
+fasterq-dump --split-files --threads 4 --progress SRRXXXXXXX
+#   -> SRRXXXXXXX_1.fastq  SRRXXXXXXX_2.fastq
+
+# Long reads (Nanopore/PacBio)
+prefetch SRRYYYYYYY
+fasterq-dump --threads 4 --progress SRRYYYYYYY
+#   -> SRRYYYYYYY.fastq
+
+# Compress to save space (most tools read .gz directly)
+gzip *.fastq
+```
+
+* prefetch downloads the compressed .sra archive; this is more robust than streaming
+* fasterq-dump converts it to FASTQ
+* --split-files writes the two mates into separate _1 and _2 files
+
+An alternative is downloading the FASTQ directly from [ENA](https://www.ebi.ac.uk/ena), which serves already-gzipped files for the same accessions.
+
+FASTQ files contain the sequences of the reads and the Phred quality scores associated (in ASCII). The quality score of a base, also known as a Phred or Q score, is an integer value representing the estimated probability of an error, i.e. that the base is incorrect. For example if we choose a Phred quality cut-off of 10, that means P of misidentification = 0.1. 
+
+### Downloading assemblies
+
+References and published assemblies are downloaded with NCBI's datasets tool. Let's download E. coli K12 assembly from NCBI, using assembly's accession number: 
+
+```bash
+mkdir -p data/reference && cd data/reference
+
+datasets download genome accession GCF_000005845.2 \
+    --include genome,gff3,protein \
+    --filename SAMN02604091.zip
+unzip SAMN02604091.zip
+```
+
+The BioSample ID that the assembly corresponds to is SAMN02604091, I prefer to use BioSample ID as a filename. Now the assembly FASTA file is in ncbi_dataset/data/GCF_000005845.2/.
+
+* GCF_ accessions are RefSeq (NCBI-curated)
+* GCA_ accessions are GenBank (submitter's version)
+
+References can be used later in QUAST to evaluate our own assemblies.
+
+## Reads quality control (QC)
+
+To get some useful statistics about sequencing reads, there are different tools to analyze the data.
+
+What to use and look at:
+
+* **FastQC for short reads**: per-base quality dropping toward read ends, adapter content, overrepresented sequences
+* **NanoPlot for long reads**: total bases, read N50, mean read quality, length vs quality plot
+
+FastQC assumes short reads of fairly uniform length, so several of its modules give misleading "failures" on long reads. NanoPlot summarizes the things that matter for long reads.
+
+N50 is the length distribution of individual reads in a run. A read N50 of 30 kb means half of the total sequenced bases come from reads at least 30 kb long. This QC metric also applies in assembly quality: the length for which the collection of all contigs of that length or longer covers at least half an assembly.
+
+
+```bash
+conda activate data_retrieval_qc
+mkdir -p qc/fastqc qc/nanoplot
+
+# Short reads: FastQC
+fastqc -t 4 -o qc/fastqc SRRXXXXXXX_1.fastq.gz SRRXXXXXXX_2.fastq.gz
+
+# Long reads: NanoPlot
+NanoPlot --fastq SRRYYYYYYY.fastq.gz -t 4 -o qc/nanoplot --plots dot
+
+# Combine reports into a single HTML summary
+multiqc qc/ -o qc/multiqc
+```
+
+To get a quick numerical summary for any FASTQ:
+
+```bash
+seqkit stats -a data/raw/*.fastq.gz
+```
+
+
+### Trimming reads 
+
+Genome assembly works best with data of good quality. Some sequencing reads may have low quality scores (always check the original reads QC first!), or may be contaminated with adapter sequences. There are tools to remove these unwanted sequences from reads, this step is called “trimming” the data.
+
+What to use:
+
+* **Cutadapt for short reads**: Cutadapt removes adapter sequences and low-quality bases from read ends. For paired-end data, both files are processed together so the pairs stay in sync.
+
+* **filtlong for long reads**: Nanopore basecallers (Dorado) usually trim adapters already, so for long reads we filter rather than trim. Filtlong removes the shortest and lowest-quality reads.
+
+```bash
+mkdir -p data/trimmed
+
+cutadapt \
+  -b Illumina_adapter_sequences.fa    # -b: path to sequencer's adapter sequences; can also be provided using the sequences strings with -a / -A: adapter on read 1 / read 2
+  -q 20,20 \     # trim bases below Q20 from the 5' and 3' ends
+  -m 50 \     # discard reads shorter than 50 bp after trimming
+  -j 4 \
+  -o data/trimmed/sample_R1.trim.fastq.gz \
+  -p data/trimmed/sample_R2.trim.fastq.gz \
+  data/raw/SRRXXXXXXX_1.fastq.gz data/raw/SRRXXXXXXX_2.fastq.gz \
+  > qc/cutadapt_report.txt
+```
+
+Now we can re-run FastQC on the trimmed reads to confirm the adapters are gone.
+
+Filtering for long reads:
+
+```bash
+filtlong --min_length 1000 --keep_percent 95 \
+  data/raw/SRRYYYYYYY.fastq.gz | gzip > data/trimmed/long.filt.fastq.gz
+```
+
+## Bacterial genome assembly
+
+To assemble *E. coli* genomes we will use the following assemblers:
+
+* **Flye for long reads**
+
+* **SPAdes for short reads**
+
+
+Both of them use assembly algorithms based on De Bruijn graphs: this type of assembler relies on breaking down reads into k-mers (words of length k). These k-mers are then used to build the De Bruijn graph and assemble the sequencing reads. The most important parameter when choosing to run a De Bruijn assembler is which k-mer size to use. This is not trivial because: 
+
+* repeats longer than k nucleotides can tangle the graph and break-up contigs; thus, a large value of k is desired
+
+* on the other hand, the longer the k the higher the chances that a k-mer will have an error in it; therefore, making k too large decreases the number of correct k-mers present in the data
+
+* when 2 reads share an overlap by less than k, this overlap will not appear in the graph; we will thus miss the connection of these contigs
+
+Modern assemblers perform a parameter search to look for the optimal value of k for assembly. Therefore, our job is just to prepare the reads for the assembler.
+
+
+> **A theory bit before we assemble the genomes**
+
+### Reads subsetting, genome size and coverage: what and why?
+
+:::{.callout-note}
+*Reminder*
+
+**Sequencing depth**, or **coverage**, is the average number of reads that overlap any given position in the genome:
+
+$$
+C = \frac{N \times L}{G}
+$$
+
+where $N$ is the number of reads, $L$ the mean read length, and $G$ the genome size. $N \times L$ is simply the total number of sequenced bases. For example, 1 Gb of reads from a 5 Mb genome gives $C = 1{,}000{,}000{,}000 / 5{,}000{,}000 = 200\times$.
+:::
+
+
+The total number of bases is easy to measure, for example with *seqkit stats*. The genome size $G$ is the unknown. Without it, we can't say whether 1 Gb of data is 50× or 500×.
+
+#### Why not just assume the genome size?
+
+For a well-known reference strain we could take $G$ from the literature. In real projects, however:
+
+- **Size varies between strains**: *E. coli* genomes range from roughly 4.5 to over 5.5 Mb because of variable gene content: prophages, genomic islands, plasmids. An unknown isolate may differ from the reference by several hundred kilobases.
+- **The k-mer spectrum shows data quality**: the size of the error peak reflects the sequencing error rate, and additional peaks can point to high-copy plasmids, repeats, or a second organism in the sample.
+
+What to look for on k-mer spectrum:
+
+* A spike at low counts comes from sequencing errors
+* A peak at higher counts comes from genuine genomic k-mers; the position of this peak is the **k-mer coverage**
+
+:::{.callout-note}
+From the spectrum we can get the estimates:
+
+`genome size` $\approx$ $\frac{total k-mers in the main peak region}{peak depth}$
+
+`base coverage C` $=$ $\frac{k-mer peak depth \cdot read length}{read length - k + 1}$
+:::
+
+
+#### How much genome coverage do we need?
+
+Assuming reads fall randomly on the genome, the expected fraction of bases *not* covered by any read is:
+
+$$
+P(\text{base not covered}) = e^{-C}
+$$
+
+| Coverage | Fraction of genome uncovered | Uncovered bases in a 5 Mb genome |
+|---|---|---|
+| 1× | 37% | ~1.8 Mb |
+| 5× | 0.67% | ~34 kb |
+| 10× | 0.0045% | ~230 bp |
+| 30× | ~10⁻¹³ | effectively 0 |
+
+In theory, about 10× already covers almost every base. In practice, assemblers need more, for several reasons:
+
+- **Sequencing isn't random**: GC-rich and AT-rich regions are under-represented, especially with Illumina, so some regions get far less than the average coverage
+- **Errors must be outvoted**: each position needs several independent reads so that the true base wins over sequencing errors
+- **Assemblers need overlaps**: de Bruijn graph assemblers need each k-mer to appear multiple times to distinguish it from errors
+
+:::{.callout-note}
+This is why the usual targets for bacterial isolates are about **50–100×** for both Illumina and long reads
+:::
+
+### Putting it together
+
+To estimate the genome size $G$ from the k-mer spectrum we will use a program called *jellyfish*. 
+
+```bash
+conda activate data_retrieval_qc
+mkdir -p kmer
+
+# Count canonical 21-mers (jellyfish does not read .gz directly, so we decompress)
+jellyfish count -C -m 21 -s 100M -t 4 -o kmer/reads.jf \    # -C: counts a k-mer and its reverse complement as the same k-mer; -m: k-mer size
+  <(zcat data/trimmed/sample_R1.trim.fastq.gz) \
+  <(zcat data/trimmed/sample_R2.trim.fastq.gz)
+
+# Build the histogram: column 1 = occurrence count, column 2 = number of distinct k-mers
+jellyfish histo -t 4 kmer/reads.jf > kmer/reads.histo
+```
+
+The parameter for k-mer size (21 in the jellyfish command above) is the k-mer size to use for counting. It should be long enough so that most k-mer counted are unique, but not so long that the analysis takes up too much memory. For most purposes k-mer = 21 is a good place to start, but you may increase the value up to 31 if results are not satisfactory, i.e. the distributions do not show a distinct peak.
+
+
+Inspect the histogram, find the peak after the initial error dip, then estimate the genome size:
+
+```bash
+# For example: estimate genome size, ignoring k-mers seen fewer than 5 times (errors)
+awk -v peak=PEAK 'NR>=5 {total += $1*$2} END {print "Genome size ~", total/peak, "bp"}' kmer/reads.histo  # PEAK is a placeholder for the count value at the spectrum peak
+```
+
+:::{.callout-note}
+Short vs long reads
+
+The k-mer approach works best with accurate reads (Illumina, PacBio HiFi). With noisier long reads (older Nanopore), many k-mers contain errors, which flattens the peak and makes the estimate unreliable.
+:::
+
+For long reads, the simplest coverage estimate is total bases divided by the genome size:
+
+```bash
+seqkit stats -T data/trimmed/long.filt.fastq.gz   # take sum_len
+# then coverage = sum_len / 5,000,000
+```
+
+### Read subsetting
+
+As mentioned above, the usual target coverage is about 50-100x. Too much coverage doesn't improve assemblies, it slows them down, uses more memory, and for SPAdes can even introduce errors.
+
+So, the fraction of reads to keep is target coverage divided by calculated base coverage. For example, keeping 100× out of 400× means a fraction of 0.25.
+
+The easiest way to deal with subsetting is by using seqtk:
+
+```bash
+mkdir -p data/subset
+
+# Paired-end: use the SAME seed (-s) for both files so the mates stay paired
+seqtk sample -s 13 data/trimmed/sample_R1.trim.fastq.gz *p* | gzip > data/subset/sample_R1.sub.fastq.gz    # p: proportion of reads to keep
+seqtk sample -s 13 data/trimmed/sample_R2.trim.fastq.gz *p* | gzip > data/subset/sample_R2.sub.fastq.gz
+
+# Long reads
+seqtk sample -s 42 data/trimmed/long.filt.fastq.gz *p* | gzip > data/subset/long.sub.fastq.gz
+```
+
+You can also pass an integer instead of a fraction to keep an exact number of reads.
+
+
+:::{.callout-note}
+**Important about subsetting with seqtk**: reads are subsampled randomly!
+
+For long reads, random subsetting keeps short reads as readily as long ones. Filtlong with *--target_bases* (for example *--target_bases* 500000000 for about 100× of a 5 Mb genome) instead keeps the longest, best reads, which usually gives a better assembly.
+:::
+
+
+### Long-read assembly with Flye
+
+[Here](https://github.com/mikolmogorov/Flye) you can read more about Flye assembler's settings, and [here](https://www.nature.com/articles/s41587-019-0072-8) is an article about it and the algorithm behind.
+The software uses information contained in long reads to build a graph, then maps the reads back to the contigs to correct errors.
+
+The default mode to run Flye:
+
+```bash
+conda activate assembly_long
+
+mkdir -p assemblies/flye
+
+flye --nano-hq data/subset/long.sub.fastq.gz \
+     --out-dir assemblies/flye \
+     --threads 8
+```
+
+This command will launch the assembly of the reads stored in your reads directory. The assembly will be saved in a new directory called flye. 
+
+Choose the read-type flag that matches your data:
+
+| Flag | Data |
+|------|------|
+| --nano-hq | Nanopore R10.4.1 / recent basecalling (Q20+) |
+| --nano-raw | older Nanopore (R9.4.1) |
+| --pacbio-hifi | PacBio HiFi |
+| --pacbio-raw | older PacBio CLR |
+
+
+Useful extras:
+
+* *--genome-size* 5m *--asm-coverage* 50 downsamples the longest reads for the initial disjointig step, which speeds up very deep datasets
+* *i* is the number of polishing iterations, i.e. the number of time Flye will map the reads back to the assembly to correct potential errors (3 is a good starting point)
+* *--meta* is for **metagenomes**; don't use it for an isolate
+
+Key outputs:
+
+* *assembly.fasta*: the contigs
+* *assembly_info.txt*: length, coverage, and whether each contig is circular
+* *assembly_graph.gfa*: the assembly graph, which you can view in [**Bandage**](https://rrwick.github.io/Bandage/>)
+
+:::{.callout-note}
+A good E. coli long-read assembly is often one circular chromosome of about 4.6–5.5 Mb plus any plasmids, which are smaller circular contigs.
+:::
+
+
+The output is the *assembly.fasta* file which contains assembled contigs. In addition, open the *assembly_info.txt*: there you can find some information about your assembly, such as the number of contigs, their sizes and whether or not they are circular (closed). 
+
+The column *circ.* tells us whether the contigs are circular (Y for yes, N for no). If all the contigs are predicted circular, good job! Your assembly is “closed” and those contigs are as complete as they are going to get. Keep in mind however that some long read assemblers (and Flye in particular) tend to “forget” small plasmids. This is most likely due to the way reads are selected for assembly and resolving repeats in the early stages of graph building. It is always a good idea to try assembling with another assembler or another random subset of reads.
+
+
+### Short-read assembly with SPAdes
+
+[Here](https://ablab.github.io/spades/) you can find a complete (very nice one!) tutorial for SPAdes.
+
+The basic command that is enough to run SPAdes:
+
+
+```bash
+conda activate assembly_short
+mkdir -p assemblies/spades
+
+spades.py --isolate \
+  -1 data/subset/sample_R1.sub.fastq.gz \
+  -2 data/subset/sample_R2.sub.fastq.gz \
+  -o assemblies/spades \
+  -t 8 -m 16    # t: number of threads; m: memory cap (in GB)
+```
+
+* *--isolate* is recommended for high-coverage bacterial isolate data
+* SPAdes automatically assembles with several k-mer sizes and combines the results
+
+Key outputs:
+
+* *contigs.fasta* and *scaffolds.fasta*: assembled contigs an scaffolds
+* *assembly_graph.gfa*: graph that can visualised (as with Flye)
+* *spades.log*: log file, useful if you encounter any errors
+
+
+Contig headers in SPAdes assembly contain the length and k-mer coverage, for example NODE_1_length_312045_cov_45.2. Very short or very low-coverage contigs are often artefacts or contamination, so it's common to remove contigs under 500 bp:
+
+```bash
+conda activate data_retrieval_qc
+
+seqkit seq -m 500 assemblies/spades/contigs.fasta > assemblies/spades/contigs.min500.fasta
+```
+
+Expect a short-read E. coli assembly to have tens to a few hundred contigs. Short reads can't span repeats longer than the insert size, such as rRNA operons and IS elements. This is the main reason long-read assemblies are far more contiguous.
+
+## Assembly QC with QUAST
+
+Brief tutorial on QUAST usage is [here](https://github.com/ablab/quast).
+
+QUAST reports contiguity statistics:
+
+* number of contigs, total length, largest contig
+* N50/L50, GC%
+
+If you give it a reference (use *-r* flag for that with path to a reference FASTA), it also reports misassemblies, genome fraction covered, and mismatches/indels per 100 kb. A reference-based comparison is only meaningful if your isolate is reasonably close to the reference. E. coli strains differ widely in gene content, so a "low genome fraction" against K-12 can reflect real biology rather than a bad assembly.
+
+Basic usage command:
+
+```bash
+conda activate assembly_qc
+mkdir -p qc/quast/spades_assembly
+
+quast.py \
+  assemblies/spades/contigs.fasta \
+  -l SPAdes_short \    # l: label for assembly names used in QUAST reports
+  -t 4 -o qc/quast/spades_assembly
+```
+
+Also run QUAST for one of the assemblies you created with Flye by moifying the command above. Now we use QUAST to compare assemblies (useful when you assembled the same genome with different assemblers): 
+
+```bash
+conda activate assembly_qc
+mkdir -p qc/quast/compare_assemblies
+
+quast.py \
+  assemblies/flye/assembly.fasta \
+  assemblies/spades/contigs.fasta \
+  -l Flye_long,SPAdes_short \
+  -t 4 -o qc/quast/compare_assemblies
+```
+
+The key QUAST output is *report* files, you can easily inspect *report.tsv* for assembly statistics or use *report.html* for interactive view.
+

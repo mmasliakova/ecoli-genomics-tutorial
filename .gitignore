@@ -1,0 +1,10 @@
+# Quarto output
+/.quarto/
+*_files/
+*.html
+
+# sequencing data and results
+*.fastq*
+*.fq*
+*.bam
+data/
